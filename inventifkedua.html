@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Kuiz TRIZ: Ruang vs Masa</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils"></script>
+    <style>
+        .mirrored {
+            transform: scaleX(-1);
+        }
+        .tilt-indicator {
+            transition: all 0.3s ease;
+        }
+        @keyframes pulse {
+            0%, 100% { transform: scale(1); }
+            50% { transform: scale(1.05); }
+        }
+        .animate-pulse-slow {
+            animation: pulse 2s infinite;
+        }
+        /* Memberi fokus kepada wajah di tengah */
+        .face-guide {
+            border: 2px dashed rgba(255, 255, 255, 0.3);
+            border-radius: 50%;
+            width: 300px;
+            height: 400px;
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body class="bg-black text-white font-sans overflow-hidden">
+
+    <!-- Camera Background - Diperjelaskan (Opacity 100%) -->
+    <div class="relative h-screen w-screen flex flex-col items-center">
+        <video id="input_video" class="absolute inset-0 w-full h-full object-cover mirrored" playsinline></video>
+        <canvas id="output_canvas" class="absolute inset-0 w-full h-full mirrored pointer-events-none"></canvas>
+        
+        <!-- Panduan Wajah (Hanya muncul sebelum mula) -->
+        <div id="guide" class="face-guide"></div>
+
+        <!-- UI Overlay - Disusun semula supaya tengah skrin kosong untuk wajah -->
+        <div id="game-ui" class="relative z-10 w-full h-full flex flex-col justify-between items-center py-10 px-6 text-center pointer-events-none">
+            
+            <!-- Bahagian Atas: Prinsip & Progres -->
+            <div class="w-full max-w-2xl pointer-events-auto">
+                <div class="mb-4 bg-gray-900/60 backdrop-blur-md rounded-full h-3 overflow-hidden border border-white/10">
+                    <div id="progress-bar" class="bg-blue-500 h-full transition-all duration-500" style="width: 0%"></div>
+                </div>
+                
+                <div class="bg-black/40 backdrop-blur-md rounded-2xl p-4 border border-white/20">
+                    <h2 class="text-sm text-blue-300 font-bold tracking-widest uppercase mb-1">Prinsip Inventif:</h2>
+                    <h1 id="principle-text" class="text-3xl md:text-5xl font-black drop-shadow-lg">SEDIA?</h1>
+                </div>
+            </div>
+
+            <!-- Bahagian Tengah: Dibiarkan Kosong untuk Wajah -->
+            <div class="flex-grow"></div>
+
+            <!-- Bahagian Bawah: Soalan & Indikator -->
+            <div class="w-full max-w-2xl pointer-events-auto">
+                <div id="question-container" class="bg-black/60 backdrop-blur-lg rounded-3xl p-6 border border-white/20 shadow-2xl">
+                    <p id="question-prompt" class="text-lg md:text-xl text-gray-200 mb-6">
+                        Adakah ini <span class="text-yellow-400 font-bold">KAEDAH PEMISAHAN RUANG?</span>
+                    </p>
+                    
+                    <div class="flex justify-between items-center px-2">
+                        <div class="flex flex-col items-center">
+                            <div id="left-indicator" class="w-14 h-14 rounded-full border-4 border-green-500 flex items-center justify-center text-xl font-bold mb-1 tilt-indicator bg-black/40">YA</div>
+                            <span class="text-[10px] uppercase text-green-400 font-bold">Senget Kiri</span>
+                        </div>
+                        
+                        <div id="feedback-icon" class="text-5xl transition-transform duration-300">🤔</div>
+                        
+                        <div class="flex flex-col items-center">
+                            <div id="right-indicator" class="w-14 h-14 rounded-full border-4 border-red-500 flex items-center justify-center text-xl font-bold mb-1 tilt-indicator bg-black/40">TIDAK</div>
+                            <span class="text-[10px] uppercase text-red-400 font-bold">Senget Kanan</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Feedback Message -->
+                <div id="message-box" class="mt-4 p-3 bg-blue-600/90 backdrop-blur-md rounded-xl font-bold text-base hidden border border-white/20">
+                    Menunggu anda...
+                </div>
+                
+                <button id="start-btn" class="mt-4 px-10 py-4 bg-yellow-500 hover:bg-yellow-400 text-slate-900 font-black text-2xl rounded-full transition-transform hover:scale-105 shadow-xl animate-pulse-slow pointer-events-auto">
+                    MULA BERMAIN!
+                </button>
+            </div>
+        </div>
+
+        <!-- Completion Modal -->
+        <div id="modal" class="fixed inset-0 bg-black/95 z-50 flex items-center justify-center hidden">
+            <div class="bg-white text-slate-900 p-10 rounded-3xl text-center max-w-sm mx-4">
+                <h2 class="text-4xl font-black mb-4">TAMAT!</h2>
+                <p class="text-xl mb-6">Skor anda: <span id="final-score" class="font-bold text-blue-600 text-3xl">0</span>/10</p>
+                <button onclick="location.reload()" class="w-full py-4 bg-blue-600 text-white font-bold rounded-xl text-xl hover:bg-blue-700 transition-colors">MAIN LAGI</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const videoElement = document.getElementById('input_video');
+        const canvasElement = document.getElementById('output_canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        const principleDisplay = document.getElementById('principle-text');
+        const startBtn = document.getElementById('start-btn');
+        const messageBox = document.getElementById('message-box');
+        const progressBar = document.getElementById('progress-bar');
+        const finalScoreDisplay = document.getElementById('final-score');
+        const modal = document.getElementById('modal');
+        const leftInd = document.getElementById('left-indicator');
+        const rightInd = document.getElementById('right-indicator');
+        const guide = document.getElementById('guide');
+
+        const DATA = [
+            { text: "Pembahagian", type: "RUANG", expl: "Objek dipecahkan kepada bahagian kecil secara fizikal." },
+            { text: "Pengekstrakan", type: "RUANG", expl: "Memisahkan bahagian yang mengganggu atau penting." },
+            { text: "Kualiti Setempat", type: "RUANG", expl: "Mengubah struktur objek daripada seragam kepada berbeza-beza." },
+            { text: "Penyarangan", type: "RUANG", expl: "Meletakkan objek di dalam objek lain yang sama jenis." },
+            { text: "Filem Nipis & Cangkang", type: "RUANG", expl: "Menggunakan cangkang boleh lentur atau filem nipis." },
+            { text: "Pengantara", type: "RUANG", expl: "Menggunakan objek atau proses sementara sebagai perantara." },
+            { text: "Tidak Simetri", type: "RUANG", expl: "Mengubah bentuk objek daripada simetri kepada tidak simetri." },
+            { text: "Kedinamikan", type: "MASA", expl: "Bahagian objek boleh bergerak atau berubah mengikut masa." },
+            { text: "Tindakan Awal", type: "MASA", expl: "Melakukan persediaan sebelum tindakan sebenar bermula." },
+            { text: "Tindakan Berkala", type: "MASA", expl: "Menggunakan tindakan berulang atau berdenyut." },
+            { text: "Tindakan Keterlaluan", type: "MASA", expl: "Melakukan tindakan secara separa atau berlebihan." },
+            { text: "Pengembangan Terma", type: "MASA", expl: "Menggunakan haba untuk kembangkan atau kecutkan bahan." },
+            { text: "Pembuangan & Pemulihan", type: "MASA", expl: "Membuang bahagian digunakan atau memulihkannya semula." },
+            { text: "Tindakan Berterusan", type: "MASA", expl: "Menjalankan kerja tanpa henti dengan faedah optimum." }
+        ];
+
+        let currentRound = 0;
+        let score = 0;
+        let questions = [];
+        let canAnswer = false;
+        let tiltCooldown = false;
+
+        function shuffle(array) {
+            return array.sort(() => Math.random() - 0.5);
+        }
+
+        function initGame() {
+            questions = shuffle([...DATA]).slice(0, 10);
+            currentRound = 0;
+            score = 0;
+            startBtn.classList.add('hidden');
+            messageBox.classList.remove('hidden');
+            guide.style.display = 'none'; // Sembunyikan panduan bila mula
+            nextRound();
+        }
+
+        function nextRound() {
+            if (currentRound >= 10) {
+                endGame();
+                return;
+            }
+            
+            canAnswer = true;
+            const q = questions[currentRound];
+            principleDisplay.innerText = q.text.toUpperCase();
+            messageBox.innerText = "Sila sengetkan kepala anda...";
+            messageBox.className = "mt-4 p-3 bg-blue-600/90 backdrop-blur-md rounded-xl font-bold text-base border border-white/20";
+            progressBar.style.width = `${(currentRound / 10) * 100}%`;
+            
+            resetIndicators();
+            document.getElementById('feedback-icon').innerText = "🤔";
+            document.getElementById('feedback-icon').style.transform = "scale(1)";
+        }
+
+        function resetIndicators() {
+            leftInd.classList.remove('bg-green-500', 'text-white', 'scale-110');
+            rightInd.classList.remove('bg-red-500', 'text-white', 'scale-110');
+        }
+
+        function handleAnswer(answer) {
+            if (!canAnswer || tiltCooldown) return;
+            
+            canAnswer = false;
+            tiltCooldown = true;
+            const q = questions[currentRound];
+            const isCorrect = (answer === "YES" && q.type === "RUANG") || (answer === "NO" && q.type === "MASA");
+            
+            if (isCorrect) {
+                score++;
+                messageBox.innerText = "BETUL! ✅ " + q.expl;
+                messageBox.className = "mt-4 p-3 bg-green-600/90 backdrop-blur-md rounded-xl font-bold text-base border border-white/20";
+                document.getElementById('feedback-icon').innerText = "🤩";
+                document.getElementById('feedback-icon').style.transform = "scale(1.3)";
+            } else {
+                messageBox.innerText = "SALAH! ❌ " + q.expl;
+                messageBox.className = "mt-4 p-3 bg-red-600/90 backdrop-blur-md rounded-xl font-bold text-base border border-white/20";
+                document.getElementById('feedback-icon').innerText = "😅";
+                document.getElementById('feedback-icon').style.transform = "scale(1.3)";
+            }
+
+            setTimeout(() => {
+                currentRound++;
+                tiltCooldown = false;
+                nextRound();
+            }, 3000);
+        }
+
+        function endGame() {
+            progressBar.style.width = "100%";
+            finalScoreDisplay.innerText = score;
+            modal.classList.remove('hidden');
+        }
+
+        const faceMesh = new FaceMesh({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`
+        });
+
+        faceMesh.setOptions({
+            maxNumFaces: 1,
+            refineLandmarks: true,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        faceMesh.onResults((results) => {
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            
+            if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
+                const landmarks = results.multiFaceLandmarks[0];
+                const leftEye = landmarks[33];
+                const rightEye = landmarks[263];
+                
+                const dy = rightEye.y - leftEye.y;
+                const dx = rightEye.x - leftEye.x;
+                const angle = Math.atan2(dy, dx) * (180 / Math.PI);
+
+                // Sensitiviti sengetan
+                if (angle < -16) {
+                    rightInd.classList.add('bg-red-500', 'text-white', 'scale-110');
+                    leftInd.classList.remove('bg-green-500', 'text-white', 'scale-110');
+                    if(canAnswer) handleAnswer("NO");
+                } else if (angle > 16) {
+                    leftInd.classList.add('bg-green-500', 'text-white', 'scale-110');
+                    rightInd.classList.remove('bg-red-500', 'text-white', 'scale-110');
+                    if(canAnswer) handleAnswer("YES");
+                } else {
+                    if (canAnswer) resetIndicators();
+                }
+            }
+            canvasCtx.restore();
+        });
+
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                await faceMesh.send({ image: videoElement });
+            },
+            width: 1280,
+            height: 720
+        });
+
+        startBtn.addEventListener('click', () => {
+            camera.start();
+            initGame();
+        });
+
+        function resize() {
+            canvasElement.width = window.innerWidth;
+            canvasElement.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+    </script>
+</body>
+</html>
